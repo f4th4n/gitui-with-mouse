@@ -8,6 +8,7 @@ A fork of [gitui](https://github.com/gitui-org/gitui) with mouse support.
 
 1. It supports mouse (of course, self explanatory)
 2. Panes are split 30:70 instead of 50:50
+3. You can open the Log tab on a commit: `gitui --commit <revision>` or `-c` (SHA, branch, tag or e.g. `HEAD~3`)
 
 ## Installation
 
