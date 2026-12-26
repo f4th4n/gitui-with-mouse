@@ -203,9 +203,15 @@ impl Gitui {
 
 #[cfg(test)]
 mod tests {
-	use std::path::PathBuf;
+	use std::{
+		path::PathBuf,
+		time::{Duration, Instant},
+	};
 
-	use asyncgit::{sync::RepoPath, AsyncGitNotification};
+	use asyncgit::{
+		sync::{self, CommitId, RepoPath},
+		AsyncGitNotification,
+	};
 	use crossterm::event::{KeyCode, KeyModifiers};
 	use git2_testing::repo_init_suffix;
 	use insta::assert_snapshot;
@@ -240,6 +246,7 @@ mod tests {
 		let cliargs = CliArgs {
 			theme: PathBuf::from("theme.ron"),
 			select_file: None,
+			select_commit: None,
 			repo_path: path,
 			notify_watcher: false,
 			key_bindings_path: None,
@@ -286,6 +293,86 @@ mod tests {
 		assert_snapshot!(
 			"app_log_tab_showing_one_commit",
 			terminal.backend()
+		);
+	}
+
+	/// Starts gitui on `commit` and returns the screen as soon as it
+	/// shows `expected`, or the last screen after 5 seconds.
+	fn screen_with_commit(
+		path: RepoPath,
+		commit: CommitId,
+		expected: &str,
+	) -> String {
+		let cliargs = CliArgs {
+			theme: PathBuf::from("theme.ron"),
+			select_file: None,
+			select_commit: Some(commit),
+			repo_path: path,
+			notify_watcher: false,
+			key_bindings_path: None,
+			key_symbols_path: None,
+			config_path: PathBuf::from("config.ron"),
+		};
+
+		let mut gitui = Gitui::new(
+			cliargs,
+			Theme::init(&PathBuf::new()),
+			&KeyConfig::default(),
+			Updater::Ticker,
+		)
+		.unwrap();
+
+		let mut terminal =
+			Terminal::new(TestBackend::new(90, 12)).unwrap();
+		let deadline = Instant::now() + Duration::from_secs(5);
+
+		// same as the main loop: one update, then only git events
+		gitui.update();
+
+		loop {
+			gitui.draw(&mut terminal).unwrap();
+			let screen = terminal.backend().to_string();
+
+			if screen.contains(expected) || Instant::now() > deadline
+			{
+				return screen;
+			}
+
+			if let Ok(event) =
+				gitui.rx_git.recv_timeout(Duration::from_millis(50))
+			{
+				gitui.update_async(AsyncNotification::Git(event));
+			}
+		}
+	}
+
+	#[test]
+	fn gitui_starts_on_given_commit() {
+		let (temp_dir, _repo) = repo_init_suffix(Some("-insta"));
+		let path: RepoPath = temp_dir.path().to_str().unwrap().into();
+		let second = sync::commit(&path, "second").unwrap();
+		sync::commit(&path, "third").unwrap();
+		sync::commit(&path, "fourth").unwrap();
+
+		// the title counts from the oldest commit
+		let screen = screen_with_commit(path, second, "Commit 2/4");
+
+		assert!(screen.contains("Commit 2/4"), "{screen}");
+	}
+
+	#[test]
+	fn gitui_shows_error_if_given_commit_is_not_in_log() {
+		let (temp_dir, _repo) = repo_init_suffix(Some("-insta"));
+		let path: RepoPath = temp_dir.path().to_str().unwrap().into();
+		let missing =
+			CommitId::from_str_unchecked(&"1".repeat(40)).unwrap();
+
+		let screen =
+			screen_with_commit(path, missing, "Could not select");
+
+		assert!(
+			screen.contains("Could not select commit"),
+			"{screen}"
 		);
 	}
 }

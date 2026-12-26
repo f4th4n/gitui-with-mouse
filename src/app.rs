@@ -188,6 +188,8 @@ impl App {
 				}
 			}
 			2
+		} else if cliargs.select_commit.is_some() {
+			1
 		} else {
 			env.options.borrow().current_tab()
 		};
@@ -249,6 +251,10 @@ impl App {
 			repo_path_text,
 			popup_stack: PopupStack::default(),
 		};
+
+		if let Some(id) = cliargs.select_commit {
+			app.revlog.select_commit_when_loaded(id);
+		}
 
 		app.set_tab(tab)?;
 

@@ -66,6 +66,8 @@ pub struct Revlog {
 	list: CommitList,
 	git_log: AsyncLog,
 	search: LogSearch,
+	/// commit to select once the log has loaded it
+	pending_commit: Option<CommitId>,
 	git_tags: AsyncTags,
 	git_local_branches: AsyncSingleJob<AsyncBranchesJob>,
 	git_remote_branches: AsyncSingleJob<AsyncBranchesJob>,
@@ -93,6 +95,7 @@ impl Revlog {
 				None,
 			),
 			search: LogSearch::Off,
+			pending_commit: None,
 			git_tags: AsyncTags::new(
 				env.repo.borrow().clone(),
 				&env.sender_git,
@@ -131,8 +134,13 @@ impl Revlog {
 				self.list.clear();
 			}
 
+			// check before taking the items, so we can't miss the last ones
+			let log_loaded = !self.git_log.is_pending();
+
 			self.list
 				.refresh_extend_data(self.git_log.extract_items()?);
+
+			self.select_pending_commit(log_loaded);
 
 			self.git_tags.request(Duration::from_secs(3), false)?;
 
@@ -218,6 +226,33 @@ impl Revlog {
 	///
 	pub fn select_commit(&mut self, id: CommitId) -> Result<()> {
 		self.list.select_commit(id)
+	}
+
+	/// like `select_commit`, but waits until the log has the commit
+	pub const fn select_commit_when_loaded(&mut self, id: CommitId) {
+		self.pending_commit = Some(id);
+	}
+
+	fn select_pending_commit(&mut self, log_loaded: bool) {
+		let Some(id) = self.pending_commit else {
+			return;
+		};
+
+		match self.list.select_commit(id) {
+			Ok(()) => {
+				self.pending_commit = None;
+				// load the rows around the new selection
+				self.list.refresh_extend_data(Vec::new());
+			}
+			Err(error) if log_loaded => {
+				self.pending_commit = None;
+				self.queue.push(InternalEvent::ShowErrorMsg(
+					error.to_string(),
+				));
+			}
+			// not loaded yet, try again on the next update
+			Err(_) => (),
+		}
 	}
 
 	fn revert_commit(&self) -> Result<()> {

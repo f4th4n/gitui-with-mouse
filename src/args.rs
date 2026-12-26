@@ -1,6 +1,6 @@
 use crate::bug_report;
 use anyhow::{anyhow, Context, Result};
-use asyncgit::sync::RepoPath;
+use asyncgit::sync::{CommitId, RepoPath};
 use clap::{
 	builder::ArgPredicate, crate_authors, crate_description,
 	crate_name, Arg, Command as ClapApp,
@@ -18,6 +18,7 @@ const LOGGING_FLAG_ID: &str = "logging";
 const THEME_FLAG_ID: &str = "theme";
 const WORKDIR_FLAG_ID: &str = "workdir";
 const FILE_FLAG_ID: &str = "file";
+const COMMIT_FLAG_ID: &str = "commit";
 const GIT_DIR_FLAG_ID: &str = "directory";
 const WATCHER_FLAG_ID: &str = "watcher";
 const KEY_BINDINGS_FLAG_ID: &str = "key_bindings";
@@ -30,6 +31,7 @@ const DEFAULT_GIT_DIR: &str = ".";
 pub struct CliArgs {
 	pub theme: PathBuf,
 	pub select_file: Option<PathBuf>,
+	pub select_commit: Option<CommitId>,
 	pub repo_path: RepoPath,
 	pub notify_watcher: bool,
 	pub key_bindings_path: Option<PathBuf>,
@@ -70,6 +72,11 @@ pub fn process_cmdline() -> Result<CliArgs> {
 		RepoPath::Path(gitdir)
 	};
 
+	let select_commit = arg_matches
+		.get_one::<String>(COMMIT_FLAG_ID)
+		.map(|revision| resolve_commit(&repo_path, revision))
+		.transpose()?;
+
 	let arg_theme = arg_matches
 		.get_one::<String>(THEME_FLAG_ID)
 		.map_or_else(|| PathBuf::from(DEFAULT_THEME), PathBuf::from);
@@ -98,12 +105,25 @@ pub fn process_cmdline() -> Result<CliArgs> {
 	Ok(CliArgs {
 		theme,
 		select_file,
+		select_commit,
 		repo_path,
 		notify_watcher,
 		key_bindings_path,
 		key_symbols_path,
 		config_path,
 	})
+}
+
+/// `^{commit}` makes an annotated tag give its commit, not the tag itself.
+fn resolve_commit(
+	repo_path: &RepoPath,
+	revision: &str,
+) -> Result<CommitId> {
+	CommitId::from_revision(
+		repo_path,
+		&format!("{revision}^{{commit}}"),
+	)
+	.with_context(|| format!("invalid commit: {revision}"))
 }
 
 fn app() -> ClapApp {
@@ -179,6 +199,15 @@ fn app() -> ClapApp {
 				.num_args(1),
 		)
 		.arg(
+			Arg::new(COMMIT_FLAG_ID)
+				.help("Select the commit in the log tab (sha, branch, tag or e.g. HEAD~3)")
+				.short('c')
+				.long("commit")
+				.value_name("REVISION")
+				.conflicts_with(FILE_FLAG_ID)
+				.num_args(1),
+		)
+		.arg(
 			Arg::new(GIT_DIR_FLAG_ID)
 				.help("Set the git directory")
 				.short('d')
@@ -245,4 +274,31 @@ pub fn get_app_config_path() -> Result<PathBuf> {
 #[test]
 fn verify_app() {
 	app().debug_assert();
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use asyncgit::sync;
+	use git2_testing::repo_init;
+
+	#[test]
+	fn resolve_commit_follows_annotated_tag() {
+		let (temp_dir, _repo) = repo_init();
+		let path: RepoPath = temp_dir.path().to_str().unwrap().into();
+		let id = sync::commit(&path, "tagged").unwrap();
+		sync::tag_commit(&path, &id, "v1", Some("release")).unwrap();
+
+		assert_eq!(resolve_commit(&path, "v1").unwrap(), id);
+	}
+
+	#[test]
+	fn resolve_commit_names_the_bad_revision() {
+		let (temp_dir, _repo) = repo_init();
+		let path: RepoPath = temp_dir.path().to_str().unwrap().into();
+
+		let error = resolve_commit(&path, "nope").unwrap_err();
+
+		assert!(error.to_string().contains("nope"), "{error}");
+	}
 }
